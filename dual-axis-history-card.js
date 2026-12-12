@@ -21,6 +21,24 @@ function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+function formatPointTimestamp(ts) {
+  const d = new Date(ts);
+  if (!Number.isFinite(d.getTime())) return "";
+  return d.toLocaleString([], {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function formatPointValue(series, value) {
+  if (series.effectiveType === "onoff") return value >= 0.5 ? "1 (on)" : "0 (off)";
+  return `${String(value)}${series.unit ? ` ${series.unit}` : ""}`;
+}
+
 function parseTimestamp(stateObj) {
   const raw = stateObj.last_changed || stateObj.last_updated || stateObj.lc || stateObj.lu;
   if (!raw) return null;
@@ -136,6 +154,79 @@ function normalizeSeries(entry, index) {
 }
 
 class DualAxisHistoryCard extends HTMLElement {
+  constructor() {
+    super();
+    this.addEventListener("mouseover", (event) => {
+      const point = this._pointFromEvent(event);
+      if (point) this._showTooltip(point, event);
+    });
+    this.addEventListener("mousemove", (event) => {
+      const point = this._pointFromEvent(event);
+      if (point) this._positionTooltip(point, event);
+    });
+    this.addEventListener("mouseout", (event) => {
+      const point = this._pointFromEvent(event);
+      if (!point) return;
+      const related = event.relatedTarget;
+      if (!related || !point.contains(related)) this._hideTooltip(point);
+    });
+    this.addEventListener("mouseleave", () => this._hideTooltip());
+  }
+
+  _pointFromEvent(event) {
+    const target = event.target;
+    return target && typeof target.closest === "function" ? target.closest(".dah-point-hit") : null;
+  }
+
+  _showTooltip(point, event) {
+    const container = point.closest(".dah-chart-wrap");
+    const tooltip = container?.querySelector(".dah-tooltip");
+    if (!container || !tooltip) return;
+
+    const title = document.createElement("div");
+    title.className = "dah-tooltip-title";
+    title.textContent = point.dataset.series || point.getAttribute("data-series") || "";
+
+    const time = document.createElement("div");
+    time.className = "dah-tooltip-time";
+    time.textContent = point.dataset.time || point.getAttribute("data-time") || "";
+
+    const value = document.createElement("div");
+    value.className = "dah-tooltip-value";
+    value.textContent = point.dataset.value || point.getAttribute("data-value") || "";
+
+    tooltip.replaceChildren(title, time, value);
+    tooltip.hidden = false;
+    this._positionTooltip(point, event);
+  }
+
+  _positionTooltip(point, event) {
+    const container = point.closest(".dah-chart-wrap");
+    const tooltip = container?.querySelector(".dah-tooltip");
+    if (!container || !tooltip || tooltip.hidden) return;
+
+    const rect = container.getBoundingClientRect();
+    const eventX = Number.isFinite(event.clientX) ? event.clientX : rect.left + rect.width / 2;
+    const eventY = Number.isFinite(event.clientY) ? event.clientY : rect.top + rect.height / 2;
+    const x = eventX - rect.left;
+    const y = eventY - rect.top;
+    const width = tooltip.offsetWidth || 180;
+    const height = tooltip.offsetHeight || 70;
+    const left = clamp(x + 12, 4, Math.max(4, rect.width - width - 4));
+    const top = clamp(y + 12, 4, Math.max(4, rect.height - height - 4));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  }
+
+  _hideTooltip(point = null) {
+    if (point) {
+      const tooltip = point.closest(".dah-chart-wrap")?.querySelector(".dah-tooltip");
+      if (tooltip) tooltip.hidden = true;
+      return;
+    }
+    for (const tooltip of this.querySelectorAll(".dah-tooltip")) tooltip.hidden = true;
+  }
+
   static getStubConfig() {
     return {
       type: `custom:${CARD_TYPE}`,
@@ -166,11 +257,18 @@ class DualAxisHistoryCard extends HTMLElement {
     if (!hasExplicitPeriod && (!Number.isFinite(hours) || hours <= 0)) {
       throw new Error(`${CARD_TYPE}: \`hours_to_show\` must be a positive number`);
     }
+    if (config.chart_height !== undefined && config.chart_height !== null) {
+      const chartHeight = Number(config.chart_height);
+      if (!Number.isFinite(chartHeight) || chartHeight <= 0) {
+        throw new Error(`${CARD_TYPE}: \`chart_height\` must be a positive number`);
+      }
+    }
 
     const refresh = Number(config.refresh_interval ?? 0);
     this._config = {
       title: config.title || "History",
       hoursToShow: Number.isFinite(hours) && hours > 0 ? hours : DEFAULT_HOURS,
+      chart_height: config.chart_height ?? 340,
       startTimeMs,
       endTimeMs,
       refreshInterval: Number.isFinite(refresh) && refresh > 0 ? refresh : 0,
@@ -534,6 +632,15 @@ class DualAxisHistoryCard extends HTMLElement {
           .dah-legend-val { font-weight: 600; }
           .dah-legend-axis { font-size: 0.72rem; color: var(--secondary-text-color); border: 1px solid var(--divider-color, #555); border-radius: 4px; padding: 0 4px; text-transform: uppercase; }
           .dah-chart { width: 100%; display: block; }
+          .dah-chart-wrap { position: relative; }
+          .dah-chart text { pointer-events: none; }
+          .dah-point-hit { fill: transparent; stroke: transparent; cursor: pointer; }
+          .dah-point-hit:hover { fill: var(--primary-text-color, #fff); fill-opacity: 0.14; }
+          .dah-tooltip { position: absolute; z-index: 4; pointer-events: none; max-width: min(320px, 90%); padding: 8px 10px; border: 1px solid var(--divider-color, #555); border-radius: 8px; background: var(--card-background-color, var(--primary-background-color, #fff)); color: var(--primary-text-color); box-shadow: 0 4px 18px rgba(0,0,0,0.28); font-size: 0.78rem; line-height: 1.35; }
+          .dah-tooltip[hidden] { display: none; }
+          .dah-tooltip-title { font-weight: 600; }
+          .dah-tooltip-time { color: var(--secondary-text-color); margin: 3px 0; }
+          .dah-tooltip-value { font-weight: 600; }
           .dah-status { color: var(--secondary-text-color); font-size: 0.9rem; padding: 20px 0; }
           .dah-error { color: var(--error-color, #c62828); font-size: 0.9rem; padding: 20px 0; }
           .dah-meta { margin-top: 8px; font-size: 0.75rem; color: var(--secondary-text-color); }
@@ -544,7 +651,10 @@ class DualAxisHistoryCard extends HTMLElement {
             <p class="dah-sub">${this._escape(this._periodLabel())} · left/right axes</p>
           </div>
           <div class="dah-legend">${legend}</div>
-          ${body}
+          <div class="dah-chart-wrap">
+            ${body}
+            <div class="dah-tooltip" role="tooltip" hidden></div>
+          </div>
           <div class="dah-meta">Read-only history view. Values are not modified by this card.</div>
         </div>
       </ha-card>
@@ -561,7 +671,8 @@ class DualAxisHistoryCard extends HTMLElement {
 
   _renderChart(model) {
     const W = 1000;
-    const H = 340;
+    const requestedHeight = Number(this._config.chart_height ?? 340);
+    const H = Number.isFinite(requestedHeight) && requestedHeight > 0 ? requestedHeight : 340;
     const axisOptions = this._config.axes || {};
     const leftTitle = axisOptions.left?.title || "";
     const rightTitle = axisOptions.right?.title || "";
@@ -638,12 +749,22 @@ class DualAxisHistoryCard extends HTMLElement {
     }
 
     let paths = "";
+    let pointTargets = "";
     for (const s of seriesModels) {
       const range = ranges[s.axis];
       if (!range || s.points.length === 0) continue;
       const color = this._escapeAttr(s.color);
       const sw = Number.isFinite(s.strokeWidth) ? s.strokeWidth : 2;
       const pts = s.points;
+
+      for (const p of pts) {
+        const px = xFor(p.t);
+        const py = yFor(p.v, range);
+        const seriesName = this._escapeAttr(s.name);
+        const pointTime = this._escapeAttr(formatPointTimestamp(p.t));
+        const pointValue = this._escapeAttr(formatPointValue(s, p.v));
+        pointTargets += `<circle class="dah-point-hit" cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="8" data-series="${seriesName}" data-time="${pointTime}" data-value="${pointValue}" />`;
+      }
 
       if (pts.length === 1) {
         const x = xFor(pts[0].t);
@@ -679,6 +800,7 @@ class DualAxisHistoryCard extends HTMLElement {
         ${border}
         ${paths}
         ${labels}
+        ${pointTargets}
       </svg>
     `;
   }
@@ -853,7 +975,7 @@ class DualAxisHistoryPopupCard extends HTMLElement {
     dialog.setAttribute("type", "form");
     dialog.style.setProperty("--mdc-dialog-min-width", "min(960px, 95vw)");
     dialog.style.setProperty("--mdc-dialog-max-width", "min(1100px, 95vw)");
-    dialog.style.setProperty("--mdc-dialog-max-height", "90vh");
+    dialog.style.setProperty("--mdc-dialog-max-height", "95vh");
 
     const content = document.createElement("div");
     content.style.width = "100%";
@@ -867,6 +989,7 @@ class DualAxisHistoryPopupCard extends HTMLElement {
       type: `custom:${CARD_TYPE}`,
       title: this._config.popup_title || "Temperature & Humidity",
       hours_to_show: Number.isFinite(hoursToShow) && hoursToShow > 0 ? hoursToShow : 24,
+      chart_height: 680,
       series,
       left_axis: { title: "Temperature", ...(this._config.popup?.left_axis || {}) },
       right_axis: { title: "Humidity", ...(this._config.popup?.right_axis || {}) },

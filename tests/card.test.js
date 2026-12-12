@@ -250,3 +250,40 @@ describe("entity popup wrapper", () => {
     expect(popupSeriesFor(hass, "sensor.temperature")).toHaveLength(1);
   });
 });
+
+describe("point tooltips and chart height", () => {
+  it("renders per-point hover targets with series, exact timestamp, and value", () => {
+    const instance = card();
+    instance._config.series = [series({ name: "Temperature", unit: "°C", valueType: "numeric" })];
+    instance._config.axes.left = { title: "Temperature", min: null, max: null };
+    instance._historyByEntity = { "sensor.example": [{ t: 1000, raw: "17.5" }, { t: 3000, raw: "18.25" }] };
+    const html = instance._renderChart(instance._buildModel());
+
+    expect(html).toContain('class="dah-point-hit"');
+    expect(html).toContain('data-series="Temperature"');
+    expect(html).toContain('data-value="17.5 °C"');
+    expect(html).toContain('data-value="18.25 °C"');
+    expect(html).toMatch(/data-time="[^"]+"/);
+  });
+
+  it("labels on/off point values as 1 or 0", () => {
+    const instance = card();
+    instance._config.series = [series({ valueType: "onoff", axis: "right" })];
+    instance._historyByEntity = { "sensor.example": [{ t: 1000, raw: "off" }, { t: 3000, raw: "on" }] };
+    const html = instance._renderChart(instance._buildModel());
+    expect(html).toContain('data-value="0 (off)"');
+    expect(html).toContain('data-value="1 (on)"');
+  });
+
+  it("supports an optional chart height and rejects invalid values", () => {
+    const instance = card();
+    instance._config.series = [series()];
+    instance._config.chart_height = 680;
+    instance._historyByEntity = { "sensor.example": [{ t: 1000, raw: "18" }] };
+    expect(instance._renderChart(instance._buildModel())).toContain('viewBox="0 0 1000 680"');
+    expect(() => DualAxisHistoryCard.prototype.setConfig.call({}, {
+      series: [{ entity: "sensor.example" }],
+      chart_height: -1,
+    })).toThrow(/chart_height.*positive/);
+  });
+});

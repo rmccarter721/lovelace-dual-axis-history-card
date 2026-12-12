@@ -17,6 +17,8 @@ This card is **read-only**. It loads history via Home Assistant's history API an
 - On/off values are plotted as `1` (on) / `0` (off) with stepped lines
 - When an axis contains only on/off series, it is pinned to `off/on` (`0/1`)
 - Shared X time axis, responsive SVG chart
+- Per-point hover tooltips with series, exact timestamp, value, and unit; on/off shown as `1` / `0`
+- Optional `chart_height`
 - Rolling windows (`hours_to_show`) or explicit `start_time` / `end_time`
 - Optional `left` / `right` axis titles and numeric `min` / `max`
 - Per-entity `color`, name, unit, axis, type, and stroke width
@@ -144,6 +146,7 @@ end_time: "2026-12-12T00:00:00Z"
 | `series` | yes | - | List of series to plot. Each series must have an `entity`. |
 | `title` | no | `History` | Card title. |
 | `hours_to_show` | no | `24` | Rolling history window in hours. |
+| `chart_height` | no | `340` | SVG chart height in pixels (viewBox units); optional per-axis titles/bounds are separate. |
 | `start_time` | no | - | Explicit absolute period start; requires `end_time`. |
 | `end_time` | no | - | Explicit absolute period end; requires `start_time`. |
 | `refresh_interval` | no | `0` | Optional refresh interval in seconds (`0` disables timer refresh). |
