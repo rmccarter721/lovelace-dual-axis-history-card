@@ -1,6 +1,6 @@
 {
   "name": "lovelace-dual-axis-history-card",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Home Assistant Lovelace card for multiple entity histories on shared left/right axes.",
   "type": "module",
   "scripts": {

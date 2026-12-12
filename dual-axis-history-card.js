@@ -1030,11 +1030,20 @@ class DualAxisHistoryPopupCard extends HTMLElement {
 
     historyCard.addEventListener("click", (event) => openFullHistory(event));
 
-    const historyButton = document.createElement("mwc-button");
-    historyButton.slot = "primaryAction";
+    const historyButton = document.createElement("button");
+    historyButton.type = "button";
+    historyButton.className = "dah-open-history";
     historyButton.textContent = "Open history";
+    historyButton.style.display = "inline-block";
+    historyButton.style.margin = "12px 0 0 0";
+    historyButton.style.padding = "8px 14px";
+    historyButton.style.border = "0";
+    historyButton.style.borderRadius = "8px";
+    historyButton.style.background = "var(--primary-color, #03a9f4)";
+    historyButton.style.color = "var(--text-primary-color, #fff)";
+    historyButton.style.cursor = "pointer";
     historyButton.addEventListener("click", (event) => openFullHistory(event));
-    dialog.appendChild(historyButton);
+    content.appendChild(historyButton);
 
     const close = document.createElement("mwc-button");
     close.slot = "secondaryAction";
