@@ -321,3 +321,199 @@ describe("chart click expansion", () => {
     expect(instance._config.click_to_expand).toBe(false);
   });
 });
+
+describe("attribute-based history series", () => {
+  it("normalizes optional string attributes without changing state-only series", () => {
+    expect(normalizeSeries({ entity: "climate.office_office_radiator", attribute: " current_temperature " })).toMatchObject({
+      entity: "climate.office_office_radiator",
+      attribute: "current_temperature",
+    });
+    expect(normalizeSeries({ entity: "sensor.temperature" }).attribute).toBeNull();
+    expect(() => normalizeSeries({ entity: "climate.a", attribute: 12 })).toThrow(/attribute.*string/);
+    expect(() => normalizeSeries({ entity: "climate.a", attribute: "" })).toThrow(/attribute.*not be empty/);
+  });
+
+  it("plots numeric climate current + target attributes on the same entity", () => {
+    const instance = card();
+    const entity = "climate.office_office_radiator";
+    instance._config.series = [
+      series({ entity, name: "Current", attribute: "current_temperature", valueType: "auto" }),
+      series({ entity, name: "Target", attribute: "temperature", valueType: "auto" }),
+    ];
+    instance._historyByEntity = {
+      [entity]: [
+        { t: 3000, tChanged: 100, tUpdated: 3000, raw: "heat", attributes: { current_temperature: 19, temperature: 18 } },
+        { t: 2000, tChanged: 100, tUpdated: 2000, raw: "heat", attributes: { current_temperature: 18.5, temperature: 18 } },
+        { t: 4000, tChanged: 100, tUpdated: 4000, raw: "heat", attributes: { current_temperature: 19, temperature: 20 } },
+      ],
+    };
+
+    const model = instance._buildModel();
+    expect(model.seriesModels[0].points).toEqual([
+      { t: 2000, v: 18.5 },
+      { t: 3000, v: 19 },
+      { t: 4000, v: 19 },
+    ]);
+    expect(model.seriesModels[1].points).toEqual([
+      { t: 2000, v: 18 },
+      { t: 3000, v: 18 },
+      { t: 4000, v: 20 },
+    ]);
+    expect(model.seriesModels.every((s) => s.effectiveType === "numeric")).toBe(true);
+  });
+
+  it("supports heat_cool target_temp_low and target_temp_high attribute series", () => {
+    const instance = card();
+    const entity = "climate.office_office_radiator";
+    instance._config.series = [
+      series({ entity, name: "Low", attribute: "target_temp_low" }),
+      series({ entity, name: "High", attribute: "target_temp_high" }),
+    ];
+    instance._historyByEntity = {
+      [entity]: [{ t: 1000, tUpdated: 1000, raw: "heat_cool", attributes: { target_temp_low: 17, target_temp_high: 22 } }],
+    };
+    const model = instance._buildModel();
+    expect(model.seriesModels.map((s) => s.points[0]?.v)).toEqual([17, 22]);
+  });
+
+  it("uses last_updated for attribute points and last_changed for state points", () => {
+    const instance = card();
+    const entity = "climate.office_office_radiator";
+    instance._historyByEntity = {
+      [entity]: [
+        { t: 3000, tChanged: 1000, tUpdated: 3000, raw: "heat", attributes: { current_temperature: 19 } },
+        { t: 2000, tChanged: 1000, tUpdated: 2000, raw: "heat", attributes: { current_temperature: 18 } },
+      ],
+    };
+    const attribute = instance._seriesPoints(series({ entity, attribute: "current_temperature" }));
+    const state = instance._seriesPoints(series({ entity, valueType: "onoff" }));
+    expect(attribute.points.map((p) => p.t)).toEqual([2000, 3000]);
+    expect(state.points).toEqual([{ t: 1000, v: 1 }]); // duplicate last_changed at 1000, same value; one de-duped point
+  });
+
+  it("skips missing or invalid attribute values and never falls back to entity state", () => {
+    const instance = card();
+    const entity = "climate.office_office_radiator";
+    instance._historyByEntity = {
+      [entity]: [
+        { t: 1000, raw: "heat" }, // no attributes
+        { t: 2000, raw: "off", attributes: {} },
+        { t: 3000, raw: "heat", attributes: { current_temperature: null } },
+        { t: 4000, raw: "heat", attributes: { current_temperature: "unknown" } },
+        { t: 5000, raw: "heat", attributes: { current_temperature: "unavailable" } },
+        { t: 6000, raw: "heat", attributes: { current_temperature: "nan" } },
+        { t: 7000, raw: "heat", attributes: { current_temperature: "not-a-number" } },
+        { t: 8000, raw: "heat", attributes: { current_temperature: 19 } },
+      ],
+    };
+    const points = instance._seriesPoints(series({ entity, attribute: "current_temperature" })).points;
+    expect(points).toEqual([{ t: 8000, v: 19 }]);
+  });
+
+  it("retains raw state + attributes and reads two attributes from one history event", () => {
+    const instance = card();
+    const entity = "climate.office_office_radiator";
+    const start = new Date(1000).toISOString();
+    const updated = new Date(3000).toISOString();
+    const result = instance._normalizeHistory(
+      [[
+        {
+          entity_id: entity,
+          state: "heat",
+          last_changed: start,
+          last_updated: updated,
+          attributes: { current_temperature: 19, temperature: 18 },
+        },
+      ]],
+      [entity],
+    );
+    expect(result[entity][0]).toMatchObject({
+      raw: "heat",
+      attributes: { current_temperature: 19, temperature: 18 },
+      tChanged: 1000,
+      tUpdated: 3000,
+    });
+  });
+
+  it("de-dups per series by selected timestamp", () => {
+    const instance = card();
+    const entity = "climate.office_office_radiator";
+    instance._historyByEntity = {
+      [entity]: [
+        { t: 3000, tChanged: 1000, tUpdated: 3000, raw: "heat", attributes: { current_temperature: 19 } },
+        { t: 2000, tChanged: 1000, tUpdated: 2000, raw: "heat", attributes: { current_temperature: 18 } },
+        { t: 3000, tChanged: 1000, tUpdated: 3000, raw: "heat", attributes: { current_temperature: 19 } },
+      ],
+    };
+    const points = instance._seriesPoints(series({ entity, attribute: "current_temperature" })).points;
+    expect(points).toHaveLength(2);
+  });
+});
+
+describe("attribute-only change detection + history request", () => {
+  function hass(entity, state, attributes) {
+    return { states: { [entity]: { state, attributes } } };
+  }
+
+  function liveInstance(seriesConfig) {
+    const instance = Object.create(DualAxisHistoryCard.prototype);
+    instance._initialized = true;
+    instance._config = { series: seriesConfig };
+    instance._lastFetch = Date.now();
+    instance._scheduleTrailingRefresh = () => { instance._scheduled = (instance._scheduled || 0) + 1; };
+    instance._load = () => { instance._loaded = (instance._loaded || 0) + 1; };
+    return instance;
+  }
+
+  it("reloads when a configured attribute changes even when entity state is unchanged", () => {
+    const entity = "climate.office_office_radiator";
+    const instance = liveInstance([series({ entity, attribute: "current_temperature" })]);
+    instance._hass = hass(entity, "heat", { current_temperature: 18 });
+    instance.hass = hass(entity, "heat", { current_temperature: 19 });
+    expect(instance._scheduled).toBe(1);
+    expect(instance._loaded).toBeUndefined();
+  });
+
+  it("still reloads on state changes and does not reload when nothing relevant changed", () => {
+    const entity = "climate.office_office_radiator";
+    const instance = liveInstance([series({ entity, attribute: "current_temperature" })]);
+    instance._hass = hass(entity, "heat", { current_temperature: 18 });
+    instance.hass = hass(entity, "heat", { current_temperature: 18 });
+    expect(instance._scheduled).toBeUndefined();
+    instance._hass = hass(entity, "heat", { current_temperature: 18 });
+    instance.hass = hass(entity, "off", { current_temperature: 18 });
+    expect(instance._scheduled).toBe(1);
+  });
+
+  it("keeps the 15s throttle for attribute-only changes", () => {
+    const entity = "climate.office_office_radiator";
+    const instance = liveInstance([series({ entity, attribute: "current_temperature" })]);
+    instance._lastFetch = 0;
+    instance._hass = hass(entity, "heat", { current_temperature: 18 });
+    instance.hass = hass(entity, "heat", { current_temperature: 19 });
+    expect(instance._loaded).toBe(1);
+    expect(instance._scheduled).toBeUndefined();
+  });
+
+  it("requests attributes, removes no_attributes, keeps significant_changes_only=0, and fetches duplicate entities once", async () => {
+    const entity = "climate.office_office_radiator";
+    let requestedPath = "";
+    const instance = Object.create(DualAxisHistoryCard.prototype);
+    instance._render = () => {};
+    instance._config = {
+      hoursToShow: 24,
+      series: [
+        { entity, attribute: "current_temperature" },
+        { entity, attribute: "temperature" },
+      ],
+    };
+    instance._historyByEntity = {};
+    instance._hass = { callApi: async (_method, path) => { requestedPath = path; return []; } };
+    await instance._load();
+    expect(requestedPath).not.toContain("no_attributes");
+    expect(requestedPath).not.toContain("minimal_response");
+    expect(requestedPath).toContain("significant_changes_only=0");
+    const query = new URL(`http://localhost/${requestedPath}`).searchParams;
+    expect(query.get("filter_entity_id")).toBe(entity);
+  });
+});

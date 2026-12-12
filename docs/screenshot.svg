@@ -46,5 +46,4 @@
     <!-- Heater (right axis, orange, stepped 0/1) -->
     <path fill="none" stroke="#ffb74d" stroke-width="3" d="M 150 520 H 260 V 240 H 430 V 520 H 620 V 240 H 760 V 520 H 900 V 240 H 1048"/>
   </g>
-  <text class="muted" x="88" y="620" font-size="13">Read-only history view. Values are not modified by this card.</text>
 </svg>

@@ -50,8 +50,7 @@ function fullHistoryPath(entityIds, start, end) {
   return `/history${params.toString() ? `?${params.toString()}` : ""}`;
 }
 
-function parseTimestamp(stateObj) {
-  const raw = stateObj.last_changed || stateObj.last_updated || stateObj.lc || stateObj.lu;
+function parseTimestampValue(raw) {
   if (!raw) return null;
   if (typeof raw === "number") {
     // HA compressed timestamps are seconds.
@@ -59,6 +58,14 @@ function parseTimestamp(stateObj) {
   }
   const t = Date.parse(raw);
   return Number.isFinite(t) ? t : null;
+}
+
+function parseTimestamp(stateObj, preferUpdated = false) {
+  const changed = stateObj.last_changed || stateObj.lc;
+  const updated = stateObj.last_updated || stateObj.lu;
+  const primary = preferUpdated ? updated : changed;
+  const secondary = preferUpdated ? changed : updated;
+  return parseTimestampValue(primary || secondary);
 }
 
 function stateValue(stateObj) {
@@ -153,9 +160,16 @@ function normalizeSeries(entry, index) {
   if (!["auto", "numeric", "onoff"].includes(valueType)) {
     throw new Error(`${CARD_TYPE}: series.value_type must be "auto", "numeric", or "onoff" for ${entry.entity}`);
   }
+  if (entry.attribute !== undefined && entry.attribute !== null && typeof entry.attribute !== "string") {
+    throw new Error(`${CARD_TYPE}: series.attribute must be a string for ${entry.entity}`);
+  }
+  if (entry.attribute !== undefined && entry.attribute !== null && !entry.attribute.trim()) {
+    throw new Error(`${CARD_TYPE}: series.attribute must not be empty for ${entry.entity}`);
+  }
   return {
     entity: entry.entity.trim(),
     name: entry.name || entry.entity.trim(),
+    attribute: typeof entry.attribute === "string" ? entry.attribute.trim() : null,
     axis,
     unit: entry.unit || "",
     color: entry.color || DEFAULT_COLORS[index % DEFAULT_COLORS.length],
@@ -424,7 +438,11 @@ class DualAxisHistoryCard extends HTMLElement {
     const changed = this._config.series.some((s) => {
       const a = old ? old.states[s.entity] : undefined;
       const b = hass.states[s.entity];
-      return (a ? a.state : undefined) !== (b ? b.state : undefined);
+      const stateChanged = (a ? a.state : undefined) !== (b ? b.state : undefined);
+      if (!s.attribute) return stateChanged;
+      const aAttribute = a?.attributes?.[s.attribute];
+      const bAttribute = b?.attributes?.[s.attribute];
+      return stateChanged || aAttribute !== bAttribute;
     });
     if (changed) {
       // Throttle bursts but schedule a trailing refresh for the last change.
@@ -492,10 +510,10 @@ class DualAxisHistoryCard extends HTMLElement {
     }
 
     const { start, end } = resolveTimeWindow(this._config);
-    const entityIds = this._config.series.map((s) => s.entity);
+    const entityIds = [...new Set(this._config.series.map((s) => s.entity))];
     const path =
       `history/period/${start.toISOString()}?filter_entity_id=${encodeURIComponent(entityIds.join(","))}` +
-      `&end_time=${encodeURIComponent(end.toISOString())}&no_attributes&significant_changes_only=0`;
+      `&end_time=${encodeURIComponent(end.toISOString())}&significant_changes_only=0`;
 
     try {
       const result = await this._hass.callApi("GET", path);
@@ -535,16 +553,13 @@ class DualAxisHistoryCard extends HTMLElement {
       }
     }
 
-    // Sort and de-dup by timestamp.
+    // Keep every update here; each series selects its timestamp + value and de-dups by timestamp.
     for (const id of entityIds) {
-      out[id].sort((a, b) => a.t - b.t);
-      const compact = [];
-      for (const p of out[id]) {
-        const last = compact[compact.length - 1];
-        if (last && last.t === p.t) compact[compact.length - 1] = p;
-        else compact.push(p);
-      }
-      out[id] = compact;
+      out[id].sort((a, b) => {
+        const aT = a.tUpdated ?? a.t ?? a.tChanged ?? 0;
+        const bT = b.tUpdated ?? b.t ?? b.tChanged ?? 0;
+        return aT - bT;
+      });
     }
     return out;
   }
@@ -553,13 +568,28 @@ class DualAxisHistoryCard extends HTMLElement {
     if (!stateObj || typeof stateObj !== "object") return currentEntity;
     const entityId = stateObj.entity_id || stateObj.e || currentEntity;
     if (!entityId || !Object.prototype.hasOwnProperty.call(out, entityId)) return currentEntity;
-    const t = parseTimestamp(stateObj);
+
+    const tChanged = parseTimestamp(stateObj, false);
+    const tUpdated = parseTimestamp(stateObj, true);
+    const t = tChanged ?? tUpdated;
     if (t === null) return entityId;
-    const raw = stateValue(stateObj);
-    if (raw === undefined || raw === null) return entityId;
-    const rawStr = String(raw).toLowerCase().trim();
-    if (BAD_STATES.has(rawStr)) return entityId;
-    out[entityId].push({ t, raw: String(raw) });
+
+    const rawStateValue = stateValue(stateObj);
+    const rawState = rawStateValue === undefined || rawStateValue === null ? "" : String(rawStateValue);
+    const attributes =
+      stateObj.attributes && typeof stateObj.attributes === "object"
+        ? stateObj.attributes
+        : stateObj.a && typeof stateObj.a === "object"
+          ? stateObj.a
+          : {};
+
+    out[entityId].push({
+      t,
+      tChanged,
+      tUpdated,
+      raw: rawState,
+      attributes,
+    });
     return entityId;
   }
 
@@ -591,20 +621,44 @@ class DualAxisHistoryCard extends HTMLElement {
     const rawPoints = this._historyByEntity[series.entity] || [];
     const seen = { onoff: false };
     const points = [];
+    const attribute = series.attribute || null;
+
     for (const p of rawPoints) {
-      const v = this._coerceValue(p.raw, series, seen);
+      let raw;
+      if (attribute) {
+        const attributes = p.attributes || {};
+        if (!Object.prototype.hasOwnProperty.call(attributes, attribute)) continue;
+        raw = attributes[attribute];
+        // Attribute history never falls back to the entity's on/off/heat state.
+        if (raw === undefined || raw === null) continue;
+      } else {
+        raw = p.raw;
+      }
+
+      const v = this._coerceValue(raw, series, seen);
       if (v === null) continue;
-      points.push({ t: p.t, v });
+
+      let t;
+      if (attribute) t = p.tUpdated ?? p.t ?? p.tChanged;
+      else t = p.tChanged ?? p.t ?? p.tUpdated;
+      if (t === null || t === undefined || !Number.isFinite(t)) continue;
+      points.push({ t, v });
+    }
+
+    // State series use last_changed; attribute series use last_updated. De-dup by timestamp.
+    points.sort((a, b) => a.t - b.t);
+    const compact = [];
+    for (const point of points) {
+      const last = compact[compact.length - 1];
+      if (last && last.t === point.t) compact[compact.length - 1] = point;
+      else compact.push(point);
     }
 
     let effectiveType = series.valueType;
-    if (effectiveType === "auto") {
-      effectiveType = seen.onoff ? "onoff" : "numeric";
-    }
-
-    // If configured as numeric but data looked boolean, still treat as numeric values 0/1 are fine.
-    return { points, effectiveType, entity: series.entity, axis: series.axis };
+    if (effectiveType === "auto") effectiveType = seen.onoff ? "onoff" : "numeric";
+    return { points: compact, effectiveType, entity: series.entity, axis: series.axis };
   }
+
   _buildModel() {
     const { startMs, endMs } = resolveTimeWindow(this._config);
     const seriesModels = this._config.series.map((s) => {
@@ -760,7 +814,6 @@ class DualAxisHistoryCard extends HTMLElement {
           .dah-tooltip-value { font-weight: 600; }
           .dah-status { color: var(--secondary-text-color); font-size: 0.9rem; padding: 20px 0; }
           .dah-error { color: var(--error-color, #c62828); font-size: 0.9rem; padding: 20px 0; }
-          .dah-meta { margin-top: 8px; font-size: 0.75rem; color: var(--secondary-text-color); }
         </style>
         <div class="dah">
           <div class="dah-header">
@@ -772,7 +825,6 @@ class DualAxisHistoryCard extends HTMLElement {
             ${body}
             <div class="dah-tooltip" role="tooltip" hidden></div>
           </div>
-          <div class="dah-meta">Read-only history view. Values are not modified by this card.</div>
         </div>
       </ha-card>
     `;

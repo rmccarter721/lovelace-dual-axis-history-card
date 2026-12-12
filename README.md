@@ -18,6 +18,7 @@ This card is **read-only**. It loads history via Home Assistant's history API an
 - When an axis contains only on/off series, it is pinned to `off/on` (`0/1`)
 - Shared X time axis, responsive SVG chart
 - Per-point hover tooltips with series, exact timestamp, value, and unit; on/off shown as `1` / `0`
+- Numeric **attribute history**, including multiple attributes from one entity; climate `current_temperature`, `temperature`, `target_temp_low`, `target_temp_high`
 - Optional `chart_height`
 - Rolling windows (`hours_to_show`) or explicit `start_time` / `end_time`
 - Optional `left` / `right` axis titles and numeric `min` / `max`
@@ -120,6 +121,37 @@ series:
     unit: "%"
 ```
 
+### Attribute-based history
+
+Set optional per-series `attribute` to graph an entity attribute instead of its primary `state`. Multiple series can use the same entity with different attributes.
+
+Climate **current + target temperature**, matching Home Assistant history:
+
+```yaml
+type: custom:dual-axis-history-card
+title: Office Radiator
+hours_to_show: 24
+series:
+  - entity: climate.office_office_radiator
+    attribute: current_temperature
+    name: Current
+    axis: left
+    unit: "°C"
+  - entity: climate.office_office_radiator
+    attribute: temperature
+    name: Target
+    axis: left
+    unit: "°C"
+```
+
+In `heat_cool` mode, `temperature` is absent; use `target_temp_low` and `target_temp_high` series instead. Attribute series are numeric by default (`value_type: auto`) unless values are explicitly on/off; explicitly invalid or missing attribute values are skipped, **never** replaced with the entity's `heat` / `off` / `on` state.
+
+- State series use `last_changed`.
+- Attribute series use `last_updated`, so attribute-only updates are retained.
+- History requests include attributes; `significant_changes_only=0`; no `minimal_response`.
+- Changes to either `state` or a configured attribute trigger refresh (subject to the existing 15-second throttle).
+- `attribute` takes precedence when set; omitted means current-state behavior is unchanged.
+
 ### Time period
 
 Choose a rolling window (default `hours_to_show: 24`):
@@ -159,6 +191,7 @@ end_time: "2026-12-12T00:00:00Z"
 | Name | Required | Default | Description |
 | --- | --- | --- | --- |
 | `entity` | yes | - | Home Assistant entity ID. |
+| `attribute` | no | - | Entity attribute to plot instead of primary `state`; string. Multiple series may share an entity. |
 | `name` | no | entity ID | Legend label. |
 | `axis` | no | `left` | Which Y axis to use: `left` or `right`. |
 | `unit` | no | `""` | Unit label shown in legend/current value. |
