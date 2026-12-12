@@ -248,14 +248,16 @@ class DualAxisHistoryCard extends HTMLElement {
     const title = source.title || "History";
 
     const dialog = document.createElement("ha-dialog");
-    dialog.heading = `${title} — expanded`;
-    dialog.setAttribute("heading", `${title} — expanded`);
+    dialog.heading = title;
+    dialog.setAttribute("heading", title);
+    dialog.setAttribute("type", "form");
     dialog.style.setProperty("--mdc-dialog-min-width", "min(960px, 95vw)");
     dialog.style.setProperty("--mdc-dialog-max-width", "min(1100px, 95vw)");
     dialog.style.setProperty("--mdc-dialog-max-height", "95vh");
 
     const content = document.createElement("div");
     content.style.width = "100%";
+    content.style.minWidth = "min(320px, 80vw)";
     content.style.padding = "0";
 
     const expanded = document.createElement(CARD_TYPE);
@@ -263,7 +265,7 @@ class DualAxisHistoryCard extends HTMLElement {
     expanded.style.width = "100%";
     expanded.setConfig({
       type: `custom:${CARD_TYPE}`,
-      title: `${title} — expanded`,
+      title,
       hours_to_show: source.hoursToShow ?? 24,
       chart_height: expandedHeight,
       series,
@@ -320,14 +322,11 @@ class DualAxisHistoryCard extends HTMLElement {
     historyButton.addEventListener("click", (event) => openFullHistory(event));
     content.appendChild(historyButton);
 
-    const close = document.createElement("button");
-    close.type = "button";
+    const close = document.createElement("mwc-button");
+    close.slot = "secondaryAction";
     close.textContent = "Close";
-    close.style.display = "inline-block";
-    close.style.margin = "12px 0 0 8px";
-    close.style.padding = "8px 14px";
     close.addEventListener("click", (event) => { event.stopPropagation(); dialog.open = false; });
-    content.appendChild(close);
+    dialog.appendChild(close);
 
     dialog.appendChild(content);
     dialog.addEventListener("closed", () => dialog.remove(), { once: true });
