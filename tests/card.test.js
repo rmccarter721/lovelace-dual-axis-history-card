@@ -307,3 +307,17 @@ describe("full history navigation", () => {
     expect(parsed.searchParams.get("end_date")).toBe(end.toISOString());
   });
 });
+
+
+describe("chart click expansion", () => {
+  it("is enabled by default and can be disabled explicitly", () => {
+    const instance = Object.create(DualAxisHistoryCard.prototype);
+    instance._render = () => {};
+    const base = { series: [{ entity: "sensor.example", axis: "left" }] };
+
+    instance.setConfig(base);
+    expect(instance._config.click_to_expand).toBe(true);
+    instance.setConfig({ ...base, click_to_expand: false });
+    expect(instance._config.click_to_expand).toBe(false);
+  });
+});
