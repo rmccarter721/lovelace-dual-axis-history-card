@@ -17,6 +17,9 @@ This card is **read-only**. It loads history via Home Assistant's history API an
 - On/off values are plotted as `1` (on) / `0` (off) with stepped lines
 - When an axis contains only on/off series, it is pinned to `off/on` (`0/1`)
 - Shared X time axis, responsive SVG chart
+- Rolling windows (`hours_to_show`) or explicit `start_time` / `end_time`
+- Optional `left` / `right` axis titles and numeric `min` / `max`
+- Per-entity `color`, name, unit, axis, type, and stroke width
 - Read-only (no service calls, no entity/history mutations)
 
 ## Installation (HACS)
@@ -44,7 +47,7 @@ type: module
 
 ## Usage
 
-Temperature + humidity on the left axis, heater on/off on the right axis:
+Same card for any number of series; no separate dual- or multi-entity card is needed. Temperature + humidity on the left axis, heater on/off on the right axis:
 
 ```yaml
 type: custom:dual-axis-history-card
@@ -63,7 +66,40 @@ series:
     name: Heater
     axis: right
     value_type: onoff
+    color: "#ffb74d"
 ```
+
+### Optional axis titles and bounds
+
+```yaml
+type: custom:dual-axis-history-card
+title: Sensory + Heater
+hours_to_show: 24
+left_axis:
+  title: Temperature / Humidity
+  min: 0
+  max: 100
+right_axis:
+  title: Heater
+series:
+  - entity: sensor.sensorysensor_temperature
+    name: Temperature
+    axis: left
+    unit: "°C"
+    color: "#4fc3f7"
+  - entity: sensor.sensorysensor_humidity
+    name: Humidity
+    axis: left
+    unit: "%"
+    color: "#81c784"
+  - entity: switch.johnny_sensory_heater
+    name: Heater
+    axis: right
+    value_type: onoff
+    color: "#ffb74d"
+```
+
+All bounds are optional. `title`, `min`, and `max` can be used independently. Numeric bounds are shared per axis; when `min` / `max` are omitted, that side auto-scales. An on/off-only side defaults to `0` / `1`, unless explicit bounds are supplied. `min` must be less than `max` when both are set.
 
 Numeric on both axes (temperature + humidity):
 
@@ -82,6 +118,24 @@ series:
     unit: "%"
 ```
 
+### Time period
+
+Choose a rolling window (default `hours_to_show: 24`):
+
+```yaml
+hours_to_show: 2      # any positive number of hours
+```
+
+Or choose an explicit absolute period on the **same card**; no separate card is required:
+
+```yaml
+start_time: "2026-12-11T00:00:00Z"
+end_time: "2026-12-12T00:00:00Z"
+# hours_to_show is ignored when start_time + end_time are both set
+```
+
+`start_time` / `end_time` accept ISO 8601 timestamps with a timezone (recommended), other valid JavaScript `Date` strings, epoch milliseconds, or `Date` objects. They must be provided together, `start_time` must be earlier than `end_time`, and the period must be valid. If neither is set, `hours_to_show` controls the rolling window ending at the current time. When `hours_to_show` is supplied it must be positive, but it is ignored for an explicit `start_time` + `end_time` period.
+
 ## Options
 
 | Name | Required | Default | Description |
@@ -89,8 +143,12 @@ series:
 | `type` | yes | - | Must be `custom:dual-axis-history-card`. |
 | `series` | yes | - | List of series to plot. Each series must have an `entity`. |
 | `title` | no | `History` | Card title. |
-| `hours_to_show` | no | `24` | History window in hours. |
+| `hours_to_show` | no | `24` | Rolling history window in hours. |
+| `start_time` | no | - | Explicit absolute period start; requires `end_time`. |
+| `end_time` | no | - | Explicit absolute period end; requires `start_time`. |
 | `refresh_interval` | no | `0` | Optional refresh interval in seconds (`0` disables timer refresh). |
+| `left_axis` | no | - | `{ title, min, max }`, all optional, for the shared left Y axis. |
+| `right_axis` | no | - | `{ title, min, max }`, all optional, for the shared right Y axis. |
 
 ### Series options
 
@@ -113,7 +171,15 @@ series:
 
 ## Development
 
-Plain vanilla JS web component (no build step). Edit `dual-axis-history-card.js` and reload the Lovelace resource.
+Plain vanilla JS web component (no runtime build step). Edit `dual-axis-history-card.js` and reload the Lovelace resource.
+
+Tests use [Vitest](https://vitest.dev/) and no browser build; Node.js 22+ is recommended for development:
+
+```bash
+npm install
+npm test
+npm run check
+```
 
 ## License
 

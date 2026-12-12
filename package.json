@@ -1,0 +1,22 @@
+{
+  "name": "lovelace-dual-axis-history-card",
+  "version": "1.0.0",
+  "description": "Home Assistant Lovelace card for multiple entity histories on shared left/right axes.",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "check": "node --check dual-axis-history-card.js"
+  },
+  "keywords": [
+    "home-assistant",
+    "hacs",
+    "lovelace",
+    "dual-axis",
+    "history"
+  ],
+  "author": "Ryan McCarter",
+  "license": "MIT",
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}
