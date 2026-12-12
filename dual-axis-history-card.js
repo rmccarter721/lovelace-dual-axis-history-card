@@ -182,6 +182,15 @@ class DualAxisHistoryCard extends HTMLElement {
       if (!related || !point.contains(related)) this._hideTooltip(point);
     });
     this.addEventListener("mouseleave", () => this._hideTooltip());
+    this.addEventListener("click", (event) => {
+      if (!this._config?.click_to_expand) return;
+      const target = event.target;
+      const chart = target && typeof target.closest === "function" ? target.closest("svg.dah-chart") : null;
+      if (!chart || !this.contains(chart)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this._openExpanded();
+    });
   }
 
   _pointFromEvent(event) {
@@ -227,6 +236,103 @@ class DualAxisHistoryCard extends HTMLElement {
     const top = clamp(y + 12, 4, Math.max(4, rect.height - height - 4));
     tooltip.style.left = `${left}px`;
     tooltip.style.top = `${top}px`;
+  }
+
+  _openExpanded() {
+    if (!this._config) return;
+    const source = this._config;
+    const originalHeight = Number(source.chart_height ?? 340);
+    const expandedHeight = Number.isFinite(originalHeight) && originalHeight > 0 ? Math.max(originalHeight * 2, 680) : 680;
+    const hasExplicitPeriod = source.startTimeMs !== null && source.startTimeMs !== undefined && source.endTimeMs !== null && source.endTimeMs !== undefined;
+    const series = (source.series || []).map((item) => ({ ...item }));
+    const title = source.title || "History";
+
+    const dialog = document.createElement("ha-dialog");
+    dialog.heading = `${title} — expanded`;
+    dialog.setAttribute("heading", `${title} — expanded`);
+    dialog.style.setProperty("--mdc-dialog-min-width", "min(960px, 95vw)");
+    dialog.style.setProperty("--mdc-dialog-max-width", "min(1100px, 95vw)");
+    dialog.style.setProperty("--mdc-dialog-max-height", "95vh");
+
+    const content = document.createElement("div");
+    content.style.width = "100%";
+    content.style.padding = "0";
+
+    const expanded = document.createElement(CARD_TYPE);
+    expanded.style.display = "block";
+    expanded.style.width = "100%";
+    expanded.setConfig({
+      type: `custom:${CARD_TYPE}`,
+      title: `${title} — expanded`,
+      hours_to_show: source.hoursToShow ?? 24,
+      chart_height: expandedHeight,
+      series,
+      left_axis: { ...(source.axes?.left || {}) },
+      right_axis: { ...(source.axes?.right || {}) },
+      click_to_expand: false,
+      ...(hasExplicitPeriod
+        ? {
+            start_time: new Date(source.startTimeMs).toISOString(),
+            end_time: new Date(source.endTimeMs).toISOString(),
+          }
+        : {}),
+    });
+    expanded.hass = this._hass;
+    content.appendChild(expanded);
+
+    const historyEntities = series.map((item) => item.entity).filter(Boolean);
+    const openFullHistory = (event = null) => {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      let period;
+      try {
+        period = resolveTimeWindow(expanded._config || { hoursToShow: source.hoursToShow ?? 24 });
+      } catch (_err) {
+        period = resolveTimeWindow({ hoursToShow: 24 });
+      }
+      const url = fullHistoryPath(historyEntities, period.start, period.end);
+      dialog.open = false;
+      window.history.pushState(null, "", url);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    };
+
+    expanded.addEventListener("click", (event) => {
+      const target = event.target;
+      const chart = target && typeof target.closest === "function" ? target.closest("svg.dah-chart") : null;
+      if (!chart) return;
+      openFullHistory(event);
+    });
+
+    const historyButton = document.createElement("button");
+    historyButton.type = "button";
+    historyButton.className = "dah-open-history";
+    historyButton.textContent = "Open history";
+    historyButton.style.display = "inline-block";
+    historyButton.style.margin = "12px 0 0 0";
+    historyButton.style.padding = "8px 14px";
+    historyButton.style.border = "0";
+    historyButton.style.borderRadius = "8px";
+    historyButton.style.background = "var(--primary-color, #03a9f4)";
+    historyButton.style.color = "var(--text-primary-color, #fff)";
+    historyButton.style.cursor = "pointer";
+    historyButton.addEventListener("click", (event) => openFullHistory(event));
+    content.appendChild(historyButton);
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "Close";
+    close.style.display = "inline-block";
+    close.style.margin = "12px 0 0 8px";
+    close.style.padding = "8px 14px";
+    close.addEventListener("click", (event) => { event.stopPropagation(); dialog.open = false; });
+    content.appendChild(close);
+
+    dialog.appendChild(content);
+    dialog.addEventListener("closed", () => dialog.remove(), { once: true });
+    document.body.appendChild(dialog);
+    dialog.open = true;
   }
 
   _hideTooltip(point = null) {
@@ -280,6 +386,7 @@ class DualAxisHistoryCard extends HTMLElement {
       title: config.title || "History",
       hoursToShow: Number.isFinite(hours) && hours > 0 ? hours : DEFAULT_HOURS,
       chart_height: config.chart_height ?? 340,
+      click_to_expand: config.click_to_expand ?? false,
       startTimeMs,
       endTimeMs,
       refreshInterval: Number.isFinite(refresh) && refresh > 0 ? refresh : 0,
