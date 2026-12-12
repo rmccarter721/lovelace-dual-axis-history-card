@@ -3,9 +3,13 @@ import { beforeAll, describe, expect, it } from "vitest";
 let DualAxisHistoryCard;
 let fullHistoryPath;
 let normalizeAxis;
+let normalizeEntityRef;
 let normalizeSeries;
+let parseDurationMs;
 let parseTimestampInput;
+let formatDurationLabel;
 let popupSeriesFor;
+let resolveLiveTimeWindow;
 let resolveTimeWindow;
 let siblingEntity;
 
@@ -24,9 +28,13 @@ beforeAll(async () => {
   DualAxisHistoryCard = mod.DualAxisHistoryCard;
   fullHistoryPath = mod.fullHistoryPath;
   normalizeAxis = mod.normalizeAxis;
+  normalizeEntityRef = mod.normalizeEntityRef;
   normalizeSeries = mod.normalizeSeries;
+  parseDurationMs = mod.parseDurationMs;
   parseTimestampInput = mod.parseTimestampInput;
+  formatDurationLabel = mod.formatDurationLabel;
   popupSeriesFor = mod.popupSeriesFor;
+  resolveLiveTimeWindow = mod.resolveLiveTimeWindow;
   resolveTimeWindow = mod.resolveTimeWindow;
   siblingEntity = mod.siblingEntity;
 });
@@ -515,5 +523,131 @@ describe("attribute-only change detection + history request", () => {
     expect(requestedPath).toContain("significant_changes_only=0");
     const query = new URL(`http://localhost/${requestedPath}`).searchParams;
     expect(query.get("filter_entity_id")).toBe(entity);
+  });
+});
+
+describe("helper-driven time ranges", () => {
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  const RANGE = "input_select.history_range";
+  const START = "input_datetime.history_range_start";
+  const END = "input_datetime.history_range_end";
+  const states = (obj) => ({ states: obj });
+
+  function inputDatetime(iso) {
+    return { state: iso.replace("T", " ").replace(/Z$/, ""), attributes: { timestamp: Date.parse(iso) / 1000 } };
+  }
+
+  it("parses preset labels into durations", () => {
+    expect(parseDurationMs("6h")).toBe(6 * 60 * 60 * 1000);
+    expect(parseDurationMs("Last 24 hours")).toBe(24 * 60 * 60 * 1000);
+    expect(parseDurationMs("3 days")).toBe(3 * 24 * 60 * 60 * 1000);
+    expect(parseDurationMs("1 week")).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(parseDurationMs("24")).toBe(24 * 60 * 60 * 1000);
+    for (const bad of ["custom", "Custom range", "unavailable", "unknown", "", null, "0h"]) {
+      expect(parseDurationMs(bad)).toBeNull();
+    }
+    expect(formatDurationLabel(24 * 60 * 60 * 1000)).toBe("24 hours");
+    expect(formatDurationLabel(72 * 60 * 60 * 1000)).toBe("3 days");
+    expect(formatDurationLabel(30 * 60 * 1000)).toBe("30 minutes");
+  });
+
+  it("uses a duration helper as a rolling window ending now", () => {
+    const hass = states({ [RANGE]: { state: "Last 6 hours", attributes: {} } });
+    const window = resolveLiveTimeWindow({ hoursToShow: 24, rangeEntity: RANGE }, hass, now);
+    expect(window.source).toBe("preset");
+    expect(window.endMs).toBe(now);
+    expect(window.startMs).toBe(now - 6 * 60 * 60 * 1000);
+  });
+
+  it("uses input_datetime helpers when the range helper says Custom", () => {
+    const hass = states({
+      [RANGE]: { state: "Custom", attributes: {} },
+      [START]: inputDatetime("2026-12-10T08:00:00Z"),
+      [END]: inputDatetime("2026-12-11T20:30:00Z"),
+    });
+    const window = resolveLiveTimeWindow(
+      { hoursToShow: 24, rangeEntity: RANGE, startTimeEntity: START, endTimeEntity: END },
+      hass,
+      now,
+    );
+    expect(window.source).toBe("custom");
+    expect(window.startMs).toBe(Date.parse("2026-12-10T08:00:00Z"));
+    expect(window.endMs).toBe(Date.parse("2026-12-11T20:30:00Z"));
+  });
+
+  it("reads the datetime helpers without a range helper", () => {
+    const hass = states({ [START]: inputDatetime("2026-12-11T00:00:00Z"), [END]: inputDatetime("2026-12-12T00:00:00Z") });
+    const window = resolveLiveTimeWindow({ hoursToShow: 2, startTimeEntity: START, endTimeEntity: END }, hass, now);
+    expect(window.source).toBe("custom");
+    expect(window.endMs - window.startMs).toBe(24 * 60 * 60 * 1000);
+  });
+
+  it("falls back to the static window when helpers are missing, unavailable, or reversed", () => {
+    const missing = resolveLiveTimeWindow(
+      { hoursToShow: 24, rangeEntity: RANGE, startTimeEntity: START, endTimeEntity: END },
+      states({}),
+      now,
+    );
+    expect(missing.source).toBe("config");
+    expect(missing.startMs).toBe(now - 24 * 60 * 60 * 1000);
+
+    const unavailable = resolveLiveTimeWindow(
+      { hoursToShow: 2, rangeEntity: RANGE },
+      states({ [RANGE]: { state: "unavailable", attributes: {} } }),
+      now,
+    );
+    expect(unavailable.source).toBe("config");
+    expect(unavailable.endMs - unavailable.startMs).toBe(2 * 60 * 60 * 1000);
+
+    const reversed = resolveLiveTimeWindow(
+      {
+        hoursToShow: 2,
+        rangeEntity: RANGE,
+        startTimeEntity: START,
+        endTimeEntity: END,
+      },
+      states({
+        [RANGE]: { state: "Custom", attributes: {} },
+        [START]: inputDatetime("2026-12-12T00:00:00Z"),
+        [END]: inputDatetime("2026-12-11T00:00:00Z"),
+      }),
+      now,
+    );
+    expect(reversed.source).toBe("config");
+  });
+
+  it("prefers an explicit static start/end when no helper resolves", () => {
+    const startTimeMs = Date.parse("2026-12-01T00:00:00Z");
+    const endTimeMs = Date.parse("2026-12-02T00:00:00Z");
+    const window = resolveLiveTimeWindow({ hoursToShow: 24, startTimeMs, endTimeMs }, states({}), now);
+    expect(window.source).toBe("config");
+    expect(window.startMs).toBe(startTimeMs);
+    expect(window.endMs).toBe(endTimeMs);
+  });
+
+  it("validates entity id config values", () => {
+    expect(normalizeEntityRef(undefined, "range_entity")).toBeNull();
+    expect(normalizeEntityRef("  ", "range_entity")).toBeNull();
+    expect(normalizeEntityRef(" input_select.history_range ", "range_entity")).toBe("input_select.history_range");
+    expect(() => normalizeEntityRef("history_range", "range_entity")).toThrow(/entity id/);
+    expect(() => normalizeEntityRef(12, "range_entity")).toThrow(/string/);
+  });
+
+  it("reloads right away when a range helper changes", () => {
+    const instance = Object.create(DualAxisHistoryCard.prototype);
+    instance._initialized = true;
+    instance._config = { series: [], rangeEntity: RANGE, startTimeEntity: START, endTimeEntity: END };
+    instance._lastFetch = Date.now();
+    instance._scheduleTrailingRefresh = () => { instance._scheduled = (instance._scheduled || 0) + 1; };
+    instance._load = () => { instance._loaded = (instance._loaded || 0) + 1; };
+
+    instance._hass = states({ [RANGE]: { state: "Last 6 hours", attributes: {} } });
+    instance.hass = states({ [RANGE]: { state: "Last 24 hours", attributes: {} } });
+    expect(instance._loaded).toBe(1);
+    expect(instance._scheduled).toBeUndefined();
+
+    instance._hass = states({ [START]: inputDatetime("2026-12-10T08:00:00Z") });
+    instance.hass = states({ [START]: inputDatetime("2026-12-11T08:00:00Z") });
+    expect(instance._loaded).toBe(2);
   });
 });

@@ -21,6 +21,7 @@ This card is **read-only**. It loads history via Home Assistant's history API an
 - Numeric **attribute history**, including multiple attributes from one entity; climate `current_temperature`, `temperature`, `target_temp_low`, `target_temp_high`
 - Optional `chart_height`
 - Rolling windows (`hours_to_show`) or explicit `start_time` / `end_time`
+- Shared range picker: `range_entity`, `start_time_entity`, `end_time_entity` read Home Assistant helpers (`input_select`, `input_datetime`); one picker can drive many cards; `Custom`, `6h`, `24h`, `3d`, `7d`, `1 week`, `Last 24 hours`, … presets or explicit ranges; static config is the fallback
 - Optional `left` / `right` axis titles and numeric `min` / `max`
 - Per-entity `color`, name, unit, axis, type, and stroke width
 - Read-only (no service calls, no entity/history mutations)
@@ -170,6 +171,40 @@ end_time: "2026-12-12T00:00:00Z"
 
 `start_time` / `end_time` accept ISO 8601 timestamps with a timezone (recommended), other valid JavaScript `Date` strings, epoch milliseconds, or `Date` objects. They must be provided together, `start_time` must be earlier than `end_time`, and the period must be valid. If neither is set, `hours_to_show` controls the rolling window ending at the current time. When `hours_to_show` is supplied it must be positive, but it is ignored for an explicit `start_time` + `end_time` period.
 
+### Share a picker across cards (`range_entity`, `start_time_entity`, `end_time_entity`)
+
+Point any number of cards at shared Home Assistant helpers so one picker drives every chart. Nothing renders the picker for you; add a built-in **Entities** card containing the helpers (or Tile cards); Home Assistant supplies the native dropdown / date / time widgets. Create the helpers once in **Settings → Helpers**.
+
+Suggested helpers:
+
+- `input_select.history_range` — options: `Last 6 hours`, `Last 12 hours`, `Last 24 hours`, `Last 3 days`, `Last 7 days`, `Custom`
+- `input_datetime.history_range_start`, `input_datetime.history_range_end` — date + time
+
+```yaml
+type: custom:dual-axis-history-card
+title: History
+hours_to_show: 24                       # fallback if helpers are missing
+range_entity: input_select.history_range
+start_time_entity: input_datetime.history_range_start
+end_time_entity: input_datetime.history_range_end
+series:
+  - entity: sensor.temperature
+    axis: left
+```
+
+The window is re-evaluated on every reload, and any change to `range_entity` / `start_time_entity` / `end_time_entity` triggers an immediate reload.
+
+**Resolution order:**
+
+1. `range_entity` state `Custom` (anything starting with "custom") → absolute range from `start_time_entity` + `end_time_entity`. Both must exist, not be `unknown` / `unavailable`, and `start < end`. `input_datetime` values are read as local time; the `timestamp` attribute is preferred when present.
+2. `range_entity` state matching a duration → rolling window with `end_time = now`. Accepted: `6h`, `24h`, `3d`, `1 week`, `Last 6 hours`, `Last 24 hours`, `Last 3 days`, `Last 7 days`, plain number (hours); `m` / `h` / `d` / `w` or `minutes` / `hours` / `days` / `weeks`. Unrecognized or `unknown` states fall through.
+3. `start_time_entity` + `end_time_entity` with no `range_entity` → absolute range.
+4. Otherwise static `start_time` / `end_time`, then `hours_to_show`.
+
+If a helper is missing, unavailable, or invalid, the card falls back rather than erroring. Half-configuration in YAML (`start_time_entity` without `end_time_entity`, non-string values, malformed entity ids) is rejected. The expanded (click-to-expand) view inherits the range source.
+
+To make `Custom` sync when a user edits the datetimes, add an automation: trigger on `start_time_entity` / `end_time_entity` state change; if `range_entity != 'Custom'`, `input_select.select_option` `Custom`.
+
 ## Options
 
 | Name | Required | Default | Description |
@@ -177,11 +212,14 @@ end_time: "2026-12-12T00:00:00Z"
 | `type` | yes | - | Must be `custom:dual-axis-history-card`. |
 | `series` | yes | - | List of series to plot. Each series must have an `entity`. |
 | `title` | no | `History` | Card title. |
-| `hours_to_show` | no | `24` | Rolling history window in hours. |
+| `hours_to_show` | no | `24` | Rolling history window in hours. Fallback when no helper/absolute period resolves. |
 | `chart_height` | no | `340` | SVG viewBox height; rendered height scales responsively. |
 | `click_to_expand` | no | `true` | Click a chart to open a larger modal; inside it, **Open history** / chart click opens full History for all series. |
-| `start_time` | no | - | Explicit absolute period start; requires `end_time`. |
-| `end_time` | no | - | Explicit absolute period end; requires `start_time`. |
+| `start_time` | no | - | Explicit absolute period start; requires `end_time`. Static fallback. |
+| `end_time` | no | - | Explicit absolute period end; requires `start_time`. Static fallback. |
+| `range_entity` | no | - | `input_select` / sensor holding `Custom`, `unknown`, or a duration (`6h`, `Last 24 hours`, `7d`, `1 week`, …). `Custom` selects `start_time_entity` / `end_time_entity`. |
+| `start_time_entity` | no | - | `input_datetime` helper / sensor with absolute start; requires `end_time_entity`. |
+| `end_time_entity` | no | - | `input_datetime` helper / sensor with absolute end; requires `start_time_entity`. |
 | `refresh_interval` | no | `0` | Optional refresh interval in seconds (`0` disables timer refresh). |
 | `left_axis` | no | - | `{ title, min, max }`, all optional, for the shared left Y axis. |
 | `right_axis` | no | - | `{ title, min, max }`, all optional, for the shared right Y axis. |

@@ -96,6 +96,115 @@ function parseTimestampInput(value, name) {
   return t;
 }
 
+function normalizeEntityRef(value, name) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") throw new Error(`${CARD_TYPE}: \`${name}\` must be an entity id string`);
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes(".")) {
+    throw new Error(`${CARD_TYPE}: \`${name}\` must be an entity id like input_datetime.range_start`);
+  }
+  return trimmed;
+}
+
+function entitySnapshot(hass, entityId) {
+  if (!entityId) return null;
+  const stateObj = hass && hass.states ? hass.states[entityId] : undefined;
+  if (!stateObj) return null;
+  const raw = String(stateValue(stateObj) ?? "").trim();
+  if (!raw || BAD_STATES.has(raw.toLowerCase())) return null;
+  return { text: raw, attributes: stateObj.attributes || {} };
+}
+
+const DURATION_UNITS_MS = {
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+  d: 24 * 60 * 60 * 1000,
+  w: 7 * 24 * 60 * 60 * 1000,
+};
+
+// Accepts a helper/select state such as "6h", "24", "Last 24 hours", "3 days", "1 week".
+function parseDurationMs(text) {
+  const normalized = String(text ?? "").trim().toLowerCase();
+  if (!normalized) return null;
+  const match = normalized.match(
+    /(\d+(?:[.,]\d+)?)\s*(seconds?|secs?|s|mins?|minutes?|m|hours?|hrs?|h|days?|d|weeks?|wks?|w)\b/,
+  );
+  if (match) {
+    const value = Number(match[1].replace(",", "."));
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return value * DURATION_UNITS_MS[match[2][0]];
+  }
+  if (/^\d+(?:[.,]\d+)?$/.test(normalized)) {
+    const hours = Number(normalized.replace(",", "."));
+    return Number.isFinite(hours) && hours > 0 ? hours * DURATION_UNITS_MS.h : null;
+  }
+  return null;
+}
+
+function isCustomRangeText(text) {
+  return /^custom\b/.test(String(text ?? "").trim().toLowerCase());
+}
+
+function formatDurationLabel(ms) {
+  const hours = ms / DURATION_UNITS_MS.h;
+  if (hours >= 48 && Math.abs(hours / 24 - Math.round(hours / 24)) < 1e-9) {
+    const days = Math.round(hours / 24);
+    return `${days} ${days === 1 ? "day" : "days"}`;
+  }
+  if (hours >= 1) {
+    const rounded = Math.round(hours * 100) / 100;
+    return `${rounded} ${rounded === 1 ? "hour" : "hours"}`;
+  }
+  const minutes = Math.max(1, Math.round(ms / DURATION_UNITS_MS.m));
+  return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
+function parseDateTimeValue(snapshot) {
+  const attrTimestamp = snapshot.attributes ? snapshot.attributes.timestamp : undefined;
+  if (typeof attrTimestamp === "number" && Number.isFinite(attrTimestamp)) return attrTimestamp * 1000;
+  const text = snapshot.text;
+  // Date-only values are parsed as local midnight rather than UTC midnight.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return parseTimestampInput(`${text}T00:00:00`, "timestamp");
+  return parseTimestampInput(text, "timestamp");
+}
+
+function absoluteWindowFromEntities(config, hass) {
+  if (!config.startTimeEntity || !config.endTimeEntity) return null;
+  const startSnap = entitySnapshot(hass, config.startTimeEntity);
+  const endSnap = entitySnapshot(hass, config.endTimeEntity);
+  if (!startSnap || !endSnap) return null;
+  let startMs;
+  let endMs;
+  try {
+    startMs = parseDateTimeValue(startSnap);
+    endMs = parseDateTimeValue(endSnap);
+  } catch (_err) {
+    return null;
+  }
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) return null;
+  return { startMs, endMs, start: new Date(startMs), end: new Date(endMs) };
+}
+
+// Resolves the window from live helper entities, falling back to the static config.
+// `source` is "preset" (rolling duration from a select/input helper), "custom"
+// (absolute start/end from input_datetime helpers), or "config".
+function resolveLiveTimeWindow(config, hass, nowMs = Date.now()) {
+  const range = entitySnapshot(hass, config.rangeEntity);
+  if (range && !isCustomRangeText(range.text)) {
+    const periodMs = parseDurationMs(range.text);
+    if (periodMs) {
+      const endMs = nowMs;
+      const startMs = endMs - periodMs;
+      return { startMs, endMs, start: new Date(startMs), end: new Date(endMs), source: "preset", durationMs: periodMs };
+    }
+  }
+  const explicit = absoluteWindowFromEntities(config, hass);
+  if (explicit) return { ...explicit, source: "custom" };
+  return { ...resolveTimeWindow(config, nowMs), source: "config" };
+}
+
 function normalizeAxis(config, name) {
   if (config === undefined || config === null) return { title: "", min: null, max: null };
   if (typeof config !== "object" || Array.isArray(config)) {
@@ -292,6 +401,10 @@ class DualAxisHistoryCard extends HTMLElement {
             end_time: new Date(source.endTimeMs).toISOString(),
           }
         : {}),
+      ...(source.rangeEntity ? { range_entity: source.rangeEntity } : {}),
+      ...(source.startTimeEntity && source.endTimeEntity
+        ? { start_time_entity: source.startTimeEntity, end_time_entity: source.endTimeEntity }
+        : {}),
     });
     expanded.hass = this._hass;
     content.appendChild(expanded);
@@ -377,6 +490,12 @@ class DualAxisHistoryCard extends HTMLElement {
     const hours = Number(config.hours_to_show ?? DEFAULT_HOURS);
     const startTimeMs = parseTimestampInput(config.start_time, "start_time");
     const endTimeMs = parseTimestampInput(config.end_time, "end_time");
+    const rangeEntity = normalizeEntityRef(config.range_entity, "range_entity");
+    const startTimeEntity = normalizeEntityRef(config.start_time_entity, "start_time_entity");
+    const endTimeEntity = normalizeEntityRef(config.end_time_entity, "end_time_entity");
+    if ((startTimeEntity === null) !== (endTimeEntity === null)) {
+      throw new Error(`${CARD_TYPE}: \`start_time_entity\` and \`end_time_entity\` must be provided together`);
+    }
     if ((startTimeMs === null) !== (endTimeMs === null)) {
       throw new Error(`${CARD_TYPE}: \`start_time\` and \`end_time\` must be provided together`);
     }
@@ -384,7 +503,10 @@ class DualAxisHistoryCard extends HTMLElement {
       throw new Error(`${CARD_TYPE}: \`start_time\` must be earlier than \`end_time\``);
     }
     const hasExplicitPeriod = startTimeMs !== null && endTimeMs !== null;
-    if (!hasExplicitPeriod && (!Number.isFinite(hours) || hours <= 0)) {
+    const hasLiveRange =
+      rangeEntity !== null ||
+      (startTimeEntity !== null && endTimeEntity !== null);
+    if (!hasExplicitPeriod && !hasLiveRange && (!Number.isFinite(hours) || hours <= 0)) {
       throw new Error(`${CARD_TYPE}: \`hours_to_show\` must be a positive number`);
     }
     if (config.chart_height !== undefined && config.chart_height !== null) {
@@ -402,6 +524,9 @@ class DualAxisHistoryCard extends HTMLElement {
       click_to_expand: config.click_to_expand ?? true,
       startTimeMs,
       endTimeMs,
+      rangeEntity,
+      startTimeEntity,
+      endTimeEntity,
       refreshInterval: Number.isFinite(refresh) && refresh > 0 ? refresh : 0,
       series,
       axes: {
@@ -414,6 +539,7 @@ class DualAxisHistoryCard extends HTMLElement {
     this._error = null;
     this._initialized = false;
     this._hasLoaded = false;
+    this._window = null;
     this._lastFetch = 0;
     this._pending = (typeof this._pending === "number" ? this._pending : 0) + 1;
     if (this._trailingTimer) {
@@ -430,6 +556,21 @@ class DualAxisHistoryCard extends HTMLElement {
     if (!this._initialized) {
       this._initialized = true;
       this._startRefreshTimer();
+      this._load();
+      return;
+    }
+
+    // Reload immediately when a range helper changes; throttle series updates.
+    const rangeChanged = [this._config.rangeEntity, this._config.startTimeEntity, this._config.endTimeEntity]
+      .filter(Boolean)
+      .some((id) => {
+        const a = old && old.states ? old.states[id] : undefined;
+        const b = hass.states ? hass.states[id] : undefined;
+        if (!a || !b) return Boolean(a) !== Boolean(b);
+        if (String(stateValue(a)) !== String(stateValue(b))) return true;
+        return (a.attributes ? a.attributes.timestamp : undefined) !== (b.attributes ? b.attributes.timestamp : undefined);
+      });
+    if (rangeChanged) {
       this._load();
       return;
     }
@@ -509,7 +650,9 @@ class DualAxisHistoryCard extends HTMLElement {
       this._render();
     }
 
-    const { start, end } = resolveTimeWindow(this._config);
+    const window = this._resolveWindow();
+    this._window = window;
+    const { start, end } = window;
     const entityIds = [...new Set(this._config.series.map((s) => s.entity))];
     const path =
       `history/period/${start.toISOString()}?filter_entity_id=${encodeURIComponent(entityIds.join(","))}` +
@@ -534,6 +677,10 @@ class DualAxisHistoryCard extends HTMLElement {
 
     this._loading = false;
     this._render();
+  }
+
+  _resolveWindow(nowMs = Date.now()) {
+    return resolveLiveTimeWindow(this._config, this._hass, nowMs);
   }
 
   _normalizeHistory(result, entityIds) {
@@ -660,7 +807,8 @@ class DualAxisHistoryCard extends HTMLElement {
   }
 
   _buildModel() {
-    const { startMs, endMs } = resolveTimeWindow(this._config);
+    const window = this._window || this._resolveWindow();
+    const { startMs, endMs } = window;
     const seriesModels = this._config.series.map((s) => {
       const info = this._seriesPoints(s);
       return { ...s, points: info.points, effectiveType: info.effectiveType };
@@ -830,6 +978,15 @@ class DualAxisHistoryCard extends HTMLElement {
     `;
   }
   _periodLabel() {
+    const window = this._window;
+    if (window && window.source === "custom") {
+      const start = new Date(window.startMs).toLocaleString();
+      const end = new Date(window.endMs).toLocaleString();
+      return `${start} → ${end}`;
+    }
+    if (window && window.source === "preset") {
+      return `Last ${formatDurationLabel(window.endMs - window.startMs)}`;
+    }
     if (this._config.startTimeMs !== null && this._config.startTimeMs !== undefined) {
       const start = new Date(this._config.startTimeMs).toLocaleString();
       const end = new Date(this._config.endTimeMs).toLocaleString();
@@ -1250,9 +1407,13 @@ export {
   DualAxisHistoryPopupCard,
   fullHistoryPath,
   normalizeAxis,
+  normalizeEntityRef,
   popupSeriesFor,
   siblingEntity,
   normalizeSeries,
+  parseDurationMs,
   parseTimestampInput,
+  formatDurationLabel,
+  resolveLiveTimeWindow,
   resolveTimeWindow,
 };
