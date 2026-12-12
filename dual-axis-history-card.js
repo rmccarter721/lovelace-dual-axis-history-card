@@ -722,6 +722,187 @@ class DualAxisHistoryCard extends HTMLElement {
   }
 }
 
+
+const POPUP_CARD_TYPE = "dual-axis-history-popup-card";
+
+function siblingEntity(hass, entityId, deviceClass, fallbackSuffix = null) {
+  if (!hass || !entityId) return null;
+  const states = hass.states || {};
+  const registry = hass.entities || {};
+  const deviceId = registry[entityId]?.device_id || null;
+
+  // Prefer another sensor on the same physical device.
+  for (const [id, stateObj] of Object.entries(states)) {
+    if (id === entityId || !id.startsWith("sensor.")) continue;
+    if ((stateObj?.attributes || {}).device_class !== deviceClass) continue;
+    if (deviceId && registry[id]?.device_id !== deviceId) continue;
+    return id;
+  }
+
+  // HA installations without registry exposure often use matching names.
+  if (fallbackSuffix) {
+    const inferred = entityId.replace(fallbackSuffix.from, fallbackSuffix.to);
+    if (inferred !== entityId && states[inferred]) return inferred;
+  }
+
+  return null;
+}
+
+function popupSeriesFor(hass, entityId, config = {}) {
+  const states = hass?.states || {};
+  const tempState = states[entityId] || {};
+  const tempAttributes = tempState.attributes || {};
+  const series = [
+    {
+      entity: entityId,
+      name: "Temperature",
+      axis: "left",
+      unit: tempAttributes.unit_of_measurement || "°C",
+      color: config.temperature_color || "#4fc3f7",
+    },
+  ];
+
+  const humidityEntity = siblingEntity(hass, entityId, "humidity", {
+    from: /_temperature\b/g,
+    to: "_humidity",
+  });
+  if (humidityEntity) {
+    const humidityAttributes = (states[humidityEntity] || {}).attributes || {};
+    series.push({
+      entity: humidityEntity,
+      name: "Humidity",
+      axis: "right",
+      unit: humidityAttributes.unit_of_measurement || "%",
+      color: config.humidity_color || "#81c784",
+    });
+  }
+  return series;
+}
+
+class DualAxisHistoryPopupCard extends HTMLElement {
+  setConfig(config) {
+    if (!config || typeof config !== "object") throw new Error(`${POPUP_CARD_TYPE}: config is required`);
+    this._config = { ...config };
+    this._renderInner();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._innerCard) this._innerCard.hass = hass;
+  }
+
+  getCardSize() {
+    return 1;
+  }
+
+  connectedCallback() {
+    this._renderInner();
+  }
+
+  constructor() {
+    super();
+    this.addEventListener("click", (event) => this._onClick(event));
+  }
+
+  _renderInner() {
+    if (!this._config) return;
+    const innerType = (this._config.inner_type || "custom:mushroom-template-card").replace(/^custom:/, "");
+    const innerConfig = { ...this._config };
+    delete innerConfig.type;
+    delete innerConfig.inner_type;
+    delete innerConfig.popup_title;
+    delete innerConfig.popup_hours_to_show;
+    delete innerConfig.temperature_color;
+    delete innerConfig.humidity_color;
+    delete innerConfig.popup;
+
+    const entity = this._config.entity || this._config.entity_id;
+    if (entity) innerConfig.entity = entity;
+    innerConfig.tap_action = { action: "none" };
+    innerConfig.hold_action = { action: "none" };
+    innerConfig.double_tap_action = { action: "none" };
+
+    this.replaceChildren();
+    const innerCard = document.createElement(innerType);
+    this._innerCard = innerCard;
+    if (typeof innerCard.setConfig === "function") innerCard.setConfig(innerConfig);
+    if (this._hass) innerCard.hass = this._hass;
+    this.appendChild(innerCard);
+  }
+
+  _onClick(event) {
+    if (!this._config || !this._hass) return;
+    const entity = this._config.entity || this._config.entity_id;
+    if (!entity) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this._openPopup(entity);
+  }
+
+  _openPopup(entity) {
+    const states = this._hass.states || {};
+    const attributes = (states[entity] || {}).attributes || {};
+    const friendlyName = attributes.friendly_name || entity;
+    const title = this._config.popup_title || `${friendlyName} history`;
+    const hoursToShow = Number(this._config.popup_hours_to_show ?? 24);
+    const series = popupSeriesFor(this._hass, entity, this._config);
+
+    const dialog = document.createElement("ha-dialog");
+    dialog.heading = title;
+    dialog.setAttribute("heading", title);
+    dialog.setAttribute("type", "form");
+    dialog.style.setProperty("--mdc-dialog-min-width", "min(960px, 95vw)");
+    dialog.style.setProperty("--mdc-dialog-max-width", "min(1100px, 95vw)");
+    dialog.style.setProperty("--mdc-dialog-max-height", "90vh");
+
+    const content = document.createElement("div");
+    content.style.width = "100%";
+    content.style.minWidth = "min(320px, 80vw)";
+    content.style.padding = "0";
+
+    const historyCard = document.createElement(CARD_TYPE);
+    historyCard.style.display = "block";
+    historyCard.style.width = "100%";
+    historyCard.setConfig({
+      type: `custom:${CARD_TYPE}`,
+      title: this._config.popup_title || "Temperature & Humidity",
+      hours_to_show: Number.isFinite(hoursToShow) && hoursToShow > 0 ? hoursToShow : 24,
+      series,
+      left_axis: { title: "Temperature", ...(this._config.popup?.left_axis || {}) },
+      right_axis: { title: "Humidity", ...(this._config.popup?.right_axis || {}) },
+      ...(this._config.popup || {}),
+    });
+    historyCard._render?.();
+    historyCard.hass = this._hass;
+    content.appendChild(historyCard);
+
+    const close = document.createElement("mwc-button");
+    close.slot = "primaryAction";
+    close.textContent = "Close";
+    close.addEventListener("click", () => { dialog.open = false; });
+    dialog.appendChild(close);
+    dialog.appendChild(content);
+
+    dialog.addEventListener("closed", () => dialog.remove(), { once: true });
+    document.body.appendChild(dialog);
+    dialog.open = true;
+  }
+}
+
+if (!customElements.get(POPUP_CARD_TYPE)) {
+  customElements.define(POPUP_CARD_TYPE, DualAxisHistoryPopupCard);
+}
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === POPUP_CARD_TYPE)) {
+  window.customCards.push({
+    type: POPUP_CARD_TYPE,
+    name: "Dual Axis History Popup Card",
+    description: "Entity tile that opens temperature + humidity dual-axis history in a modal.",
+    documentationURL: "https://github.com/rmccarter721/lovelace-dual-axis-history-card",
+  });
+}
+
 if (!customElements.get(CARD_TYPE)) {
   customElements.define(CARD_TYPE, DualAxisHistoryCard);
 }
@@ -738,7 +919,10 @@ if (!window.customCards.some((c) => c.type === CARD_TYPE)) {
 
 export {
   DualAxisHistoryCard,
+  DualAxisHistoryPopupCard,
   normalizeAxis,
+  popupSeriesFor,
+  siblingEntity,
   normalizeSeries,
   parseTimestampInput,
   resolveTimeWindow,

@@ -169,6 +169,28 @@ end_time: "2026-12-12T00:00:00Z"
 - Numeric series assigned to the same axis share that axis scale.
 - This card uses the Home Assistant history API and the browser's existing HA session.
 
+### Entity-click popup wrapper
+
+Use `custom:dual-axis-history-popup-card` around an entity card when you want clicking an entity to open a modal. The wrapper preserves the inner card, suppresses its normal click action, and renders `dual-axis-history-card`. By default it finds humidity on the same device (or matching `_temperature` / `_humidity` entity name) and creates:
+
+- temperature on the **left** axis;
+- humidity on the **right** axis.
+
+```yaml
+type: custom:dual-axis-history-popup-card
+entity: sensor.sensorysensor_temperature
+# inner card fields are passed through; inner_type defaults to custom:mushroom-template-card
+popup_title: Temperature & Humidity
+popup_hours_to_show: 24
+temperature_color: "#4fc3f7"
+humidity_color: "#81c784"
+popup:                         # optional overrides passed to dual-axis-history-card
+  left_axis:
+    title: Temperature
+  right_axis:
+    title: Humidity
+```
+
 ## Development
 
 Plain vanilla JS web component (no runtime build step). Edit `dual-axis-history-card.js` and reload the Lovelace resource.

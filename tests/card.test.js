@@ -4,7 +4,9 @@ let DualAxisHistoryCard;
 let normalizeAxis;
 let normalizeSeries;
 let parseTimestampInput;
+let popupSeriesFor;
 let resolveTimeWindow;
+let siblingEntity;
 
 beforeAll(async () => {
   globalThis.HTMLElement = class {};
@@ -22,7 +24,9 @@ beforeAll(async () => {
   normalizeAxis = mod.normalizeAxis;
   normalizeSeries = mod.normalizeSeries;
   parseTimestampInput = mod.parseTimestampInput;
+  popupSeriesFor = mod.popupSeriesFor;
   resolveTimeWindow = mod.resolveTimeWindow;
+  siblingEntity = mod.siblingEntity;
 });
 
 function card(config = {}) {
@@ -203,5 +207,46 @@ describe("shared axes, explicit bounds, titles, and rendering", () => {
     expect(html).toContain(" H ");
     expect(html).toContain(" V ");
     expect(instance._historyByEntity["sensor.example"]).toEqual(rawPoints);
+  });
+});
+
+
+describe("entity popup wrapper", () => {
+  it("puts temperature on the left axis and matching humidity on the right axis", () => {
+    const temperature = "sensor.kitchen_temperature";
+    const humidity = "sensor.kitchen_humidity";
+    const hass = {
+      states: {
+        [temperature]: { attributes: { device_class: "temperature", unit_of_measurement: "°C" } },
+        [humidity]: { attributes: { device_class: "humidity", unit_of_measurement: "%" } },
+        "sensor.other_humidity": { attributes: { device_class: "humidity", unit_of_measurement: "%" } },
+      },
+      entities: {
+        [temperature]: { device_id: "kitchen" },
+        [humidity]: { device_id: "kitchen" },
+        "sensor.other_humidity": { device_id: "other" },
+      },
+    };
+
+    expect(siblingEntity(hass, temperature, "humidity", { from: /_temperature\b/g, to: "_humidity" })).toBe(humidity);
+    expect(popupSeriesFor(hass, temperature)).toEqual([
+      expect.objectContaining({ entity: temperature, name: "Temperature", axis: "left", unit: "°C" }),
+      expect.objectContaining({ entity: humidity, name: "Humidity", axis: "right", unit: "%" }),
+    ]);
+  });
+
+  it("falls back to matching entity names when registry device matching is unavailable", () => {
+    const temperature = "sensor.sensorysensor_temperature";
+    const humidity = "sensor.sensorysensor_humidity";
+    const hass = { states: { [temperature]: { attributes: {} }, [humidity]: { attributes: {} } } };
+    expect(popupSeriesFor(hass, temperature)).toEqual([
+      expect.objectContaining({ axis: "left" }),
+      expect.objectContaining({ entity: humidity, axis: "right" }),
+    ]);
+  });
+
+  it("does not invent a humidity entity when none exists", () => {
+    const hass = { states: { "sensor.temperature": { attributes: { device_class: "temperature" } } } };
+    expect(popupSeriesFor(hass, "sensor.temperature")).toHaveLength(1);
   });
 });
