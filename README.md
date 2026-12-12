@@ -147,7 +147,7 @@ end_time: "2026-12-12T00:00:00Z"
 | `title` | no | `History` | Card title. |
 | `hours_to_show` | no | `24` | Rolling history window in hours. |
 | `chart_height` | no | `340` | SVG chart height in pixels (viewBox units); optional per-axis titles/bounds are separate. |
-| `click_to_expand` | no | `false` | Click a chart to open a larger modal; inside it, **Open history** / chart click opens full History for all series. |
+| `click_to_expand` | no | `true` | Click a chart to open a larger modal; inside it, **Open history** / chart click opens full History for all series. |
 | `start_time` | no | - | Explicit absolute period start; requires `end_time`. |
 | `end_time` | no | - | Explicit absolute period end; requires `start_time`. |
 | `refresh_interval` | no | `0` | Optional refresh interval in seconds (`0` disables timer refresh). |
