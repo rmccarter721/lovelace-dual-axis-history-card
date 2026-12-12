@@ -39,6 +39,17 @@ function formatPointValue(series, value) {
   return `${String(value)}${series.unit ? ` ${series.unit}` : ""}`;
 }
 
+function fullHistoryPath(entityIds, start, end) {
+  const uniqueEntityIds = [...new Set((entityIds || []).filter(Boolean))];
+  const params = new URLSearchParams();
+  if (uniqueEntityIds.length) params.set("entity_id", uniqueEntityIds.join(","));
+  const startDate = start instanceof Date ? start : new Date(start);
+  const endDate = end instanceof Date ? end : new Date(end);
+  if (Number.isFinite(startDate.getTime())) params.set("start_date", startDate.toISOString());
+  if (Number.isFinite(endDate.getTime())) params.set("end_date", endDate.toISOString());
+  return `/history${params.toString() ? `?${params.toString()}` : ""}`;
+}
+
 function parseTimestamp(stateObj) {
   const raw = stateObj.last_changed || stateObj.last_updated || stateObj.lc || stateObj.lu;
   if (!raw) return null;
@@ -999,10 +1010,36 @@ class DualAxisHistoryPopupCard extends HTMLElement {
     historyCard.hass = this._hass;
     content.appendChild(historyCard);
 
+    const historyEntities = series.map((item) => item.entity).filter(Boolean);
+    const openFullHistory = (event = null) => {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      let period;
+      try {
+        period = resolveTimeWindow(historyCard._config || { hoursToShow });
+      } catch (_err) {
+        period = resolveTimeWindow({ hoursToShow: 24 });
+      }
+      const url = fullHistoryPath(historyEntities, period.start, period.end);
+      dialog.open = false;
+      window.history.pushState(null, "", url);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    };
+
+    historyCard.addEventListener("click", (event) => openFullHistory(event));
+
+    const historyButton = document.createElement("mwc-button");
+    historyButton.slot = "primaryAction";
+    historyButton.textContent = "Open history";
+    historyButton.addEventListener("click", (event) => openFullHistory(event));
+    dialog.appendChild(historyButton);
+
     const close = document.createElement("mwc-button");
-    close.slot = "primaryAction";
+    close.slot = "secondaryAction";
     close.textContent = "Close";
-    close.addEventListener("click", () => { dialog.open = false; });
+    close.addEventListener("click", (event) => { event.stopPropagation(); dialog.open = false; });
     dialog.appendChild(close);
     dialog.appendChild(content);
 
@@ -1043,6 +1080,7 @@ if (!window.customCards.some((c) => c.type === CARD_TYPE)) {
 export {
   DualAxisHistoryCard,
   DualAxisHistoryPopupCard,
+  fullHistoryPath,
   normalizeAxis,
   popupSeriesFor,
   siblingEntity,

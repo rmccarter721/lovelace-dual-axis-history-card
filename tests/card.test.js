@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 
 let DualAxisHistoryCard;
+let fullHistoryPath;
 let normalizeAxis;
 let normalizeSeries;
 let parseTimestampInput;
@@ -21,6 +22,7 @@ beforeAll(async () => {
 
   const mod = await import("../dual-axis-history-card.js");
   DualAxisHistoryCard = mod.DualAxisHistoryCard;
+  fullHistoryPath = mod.fullHistoryPath;
   normalizeAxis = mod.normalizeAxis;
   normalizeSeries = mod.normalizeSeries;
   parseTimestampInput = mod.parseTimestampInput;
@@ -285,5 +287,23 @@ describe("point tooltips and chart height", () => {
       series: [{ entity: "sensor.example" }],
       chart_height: -1,
     })).toThrow(/chart_height.*positive/);
+  });
+});
+
+
+describe("full history navigation", () => {
+  it("builds a History URL containing every unique series entity and the period", () => {
+    const start = new Date("2026-12-11T00:00:00Z");
+    const end = new Date("2026-12-12T00:00:00Z");
+    const url = fullHistoryPath(
+      ["sensor.temperature", "sensor.humidity", "switch.heater", "sensor.temperature", null],
+      start,
+      end,
+    );
+    const parsed = new URL(url, "http://localhost");
+    expect(parsed.pathname).toBe("/history");
+    expect(parsed.searchParams.get("entity_id")).toBe("sensor.temperature,sensor.humidity,switch.heater");
+    expect(parsed.searchParams.get("start_date")).toBe(start.toISOString());
+    expect(parsed.searchParams.get("end_date")).toBe(end.toISOString());
   });
 });

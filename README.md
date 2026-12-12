@@ -174,7 +174,7 @@ end_time: "2026-12-12T00:00:00Z"
 
 ### Entity-click popup wrapper
 
-Use `custom:dual-axis-history-popup-card` around an entity card when you want clicking an entity to open a modal. The wrapper preserves the inner card, suppresses its normal click action, and renders `dual-axis-history-card`. By default it finds humidity on the same device (or matching `_temperature` / `_humidity` entity name) and creates:
+Use `custom:dual-axis-history-popup-card` around an entity card when you want clicking an entity to open a modal. From the modal, **Open history** or clicking the chart opens Home Assistant **History** with every series entity selected for the chart's current period. The main card click opens this larger modal; it is not bypassed. The wrapper preserves the inner card, suppresses its normal click action, and renders `dual-axis-history-card`. By default it finds humidity on the same device (or matching `_temperature` / `_humidity` entity name) and creates:
 
 - temperature on the **left** axis;
 - humidity on the **right** axis.
